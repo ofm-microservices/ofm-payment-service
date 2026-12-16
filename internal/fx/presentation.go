@@ -9,28 +9,24 @@ import (
 	eventbroker "payment-service/internal/presentation/event_broker"
 	events "payment-service/internal/presentation/event_broker/kafka"
 	gatewaygrpc "payment-service/internal/presentation/grpc"
-	webhookhttp "payment-service/internal/presentation/http"
 
 	"github.com/ofm-microservices/ofm-common/pkg/logging"
 	"go.uber.org/fx"
 )
 
-// PresentationModule wires the HTTP webhook adapter and Kafka background
-// subscribers into the FX lifecycle.
+// PresentationModule wires the gRPC adapter and Kafka background subscribers.
 var PresentationModule = fx.Options(
 	fx.Provide(
 		ProvidePaymentIntentSubscriber,
 		ProvidePaymentProjectionSubscriber,
 		ProvideRecoverySubscriber,
 		ProvideOnboardingGRPCServer,
-		ProvideWebhookServer,
 	),
 	fx.Invoke(
 		InvokeSubscribePaymentIntent,
 		InvokeSubscribePaymentProjection,
 		InvokeSubscribeRecovery,
 		InvokeRunOnboardingGRPCServer,
-		InvokeRunWebhookServer,
 	),
 )
 
@@ -80,11 +76,6 @@ func ProvidePaymentIntentSubscriber(broker eventbroker.EventBroker, service app.
 func ProvidePaymentProjectionSubscriber(broker eventbroker.EventBroker, service app.Service, cfg *config.Config, lg logging.Logger) (events.PaymentProjectionSubscriber, error) {
 	_ = lg
 	return events.NewPaymentProjectionSubscriber(broker, service, cfg.Kafka)
-}
-
-// ProvideWebhookServer constructs the Stripe webhook HTTP server.
-func ProvideWebhookServer(service app.Service, cfg *config.Config, lg logging.Logger) (webhookhttp.Server, error) {
-	return webhookhttp.NewServer(service, cfg.HTTP, cfg.Stripe, lg)
 }
 
 // ProvideOnboardingGRPCServer constructs the onboarding gRPC server.
@@ -138,21 +129,6 @@ func InvokeSubscribePaymentProjection(lc fx.Lifecycle, subscriber events.Payment
 			}
 			return nil
 		},
-	})
-}
-
-// InvokeRunWebhookServer starts and gracefully stops the webhook HTTP server.
-func InvokeRunWebhookServer(lc fx.Lifecycle, srv webhookhttp.Server) {
-	lc.Append(fx.Hook{
-		OnStart: func(context.Context) error {
-			go func() {
-				if err := srv.Start(); err != nil {
-					panic(err)
-				}
-			}()
-			return nil
-		},
-		OnStop: func(context.Context) error { return srv.Shutdown() },
 	})
 }
 

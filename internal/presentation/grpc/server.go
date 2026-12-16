@@ -2,12 +2,14 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"time"
 
 	"payment-service/config"
 	app "payment-service/internal/application"
+	"payment-service/internal/domain"
 
 	"github.com/google/uuid"
 	"github.com/ofm-microservices/ofm-common/pkg/logging"
@@ -17,6 +19,8 @@ import (
 	paymentconnectv1 "github.com/ofm-microservices/ofm-common/proto/paymentconnect/v1"
 	otelgrpc "go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	grpcpkg "google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type server struct {
@@ -256,4 +260,36 @@ func (s *server) GetPaymentByOrderId(ctx context.Context, req *paymentcheckoutv1
 		return nil, err
 	}
 	return s.mapr.ToGetPaymentByOrderResponse(res), nil
+}
+
+// HandlePaymentWebhook applies a normalized provider event to payment-owned state.
+func (s *server) HandlePaymentWebhook(ctx context.Context, req *paymentcheckoutv1.HandlePaymentWebhookRequest) (*paymentcheckoutv1.HandlePaymentWebhookResponse, error) {
+	err := s.svc.HandleWebhook(ctx, app.WebhookCommand{
+		EventID: req.GetEventId(), Provider: req.GetProvider(), EventType: req.GetEventType(),
+		SagaID: req.GetSagaId(), IntentID: req.GetPaymentIntentId(), ProviderIntentID: req.GetProviderIntentId(),
+		OrderID: req.GetOrderId(), Status: req.GetStatus(), PayloadJSON: req.GetPayloadJson(), OccurredAt: req.GetOccurredAt(),
+	})
+	if errors.Is(err, domain.ErrIntentNotFound) {
+		return nil, status.Error(codes.NotFound, "payment intent is not owned by payment-service")
+	}
+	if err != nil {
+		return nil, status.Error(codes.Internal, "payment webhook processing failed")
+	}
+	return &paymentcheckoutv1.HandlePaymentWebhookResponse{Accepted: true}, nil
+}
+
+// HandleConnectWebhook applies a normalized Stripe Connect event.
+func (s *server) HandleConnectWebhook(ctx context.Context, req *paymentconnectv1.HandleConnectWebhookRequest) (*paymentconnectv1.HandleConnectWebhookResponse, error) {
+	err := s.svc.HandleConnectWebhook(ctx, app.ConnectWebhookCommand{
+		EventID: req.GetEventId(), Provider: req.GetProvider(), EventType: req.GetEventType(), UserID: req.GetUserId(),
+		StripeAccountID: req.GetStripeAccountId(), DetailsSubmitted: req.GetDetailsSubmitted(), ChargesEnabled: req.GetChargesEnabled(),
+		PayoutsEnabled: req.GetPayoutsEnabled(), DisabledReason: req.GetDisabledReason(), PayloadJSON: req.GetPayloadJson(), OccurredAt: req.GetOccurredAt(),
+	})
+	if errors.Is(err, domain.ErrConnectAccountNotFound) {
+		return nil, status.Error(codes.NotFound, "connect account is not owned by payment-service")
+	}
+	if err != nil {
+		return nil, status.Error(codes.Internal, "connect webhook processing failed")
+	}
+	return &paymentconnectv1.HandleConnectWebhookResponse{Accepted: true}, nil
 }

@@ -83,14 +83,11 @@ func (s *service) CreateIntent(ctx context.Context, cmd CreateIntentCommand) (*C
 	if s.fakeStripe {
 		intent.ProviderIntentID = "pi_fake_" + strings.ReplaceAll(cmd.IntentID, "-", "")
 		intent.CheckoutURL = "http://fake-stripe.local/checkout/" + cmd.IntentID
-		_ = s.intents.UpdateCheckoutURL(ctx, intent.IntentID, intent.CheckoutURL)
-		_ = s.intents.UpdateStatus(ctx, intent.IntentID, domain.PaymentStatusIntentCreated)
-		if created, err := s.intents.GetByID(ctx, intent.IntentID); err == nil {
-			created.CheckoutURL = intent.CheckoutURL
-			created.ProviderIntentID = intent.ProviderIntentID
-			created.Status = domain.PaymentStatusIntentCreated
-			_ = s.read.Upsert(ctx, created)
+		created, err := s.intents.UpdateProviderDetails(ctx, intent.IntentID, intent.ProviderIntentID, intent.CheckoutURL, domain.PaymentStatusIntentCreated)
+		if err != nil {
+			return nil, err
 		}
+		_ = s.read.Upsert(ctx, created)
 		return &CreateIntentResult{IntentID: cmd.IntentID, SagaID: cmd.SagaID, OrderID: cmd.OrderID, ProviderIntentID: intent.ProviderIntentID, CheckoutURL: intent.CheckoutURL, Status: domain.PaymentStatusIntentCreated, OccurredAt: now.Format(time.RFC3339Nano)}, nil
 	}
 	session, err := checkoutsession.New(&stripe.CheckoutSessionParams{
@@ -138,14 +135,11 @@ func (s *service) CreateIntent(ctx context.Context, cmd CreateIntentCommand) (*C
 	}
 	intent.CheckoutURL = session.URL
 	intent.ProviderIntentID = session.ID
-	_ = s.intents.UpdateCheckoutURL(ctx, intent.IntentID, intent.CheckoutURL)
-	_ = s.intents.UpdateStatus(ctx, intent.IntentID, domain.PaymentStatusIntentCreated)
-	if created, err := s.intents.GetByID(ctx, intent.IntentID); err == nil {
-		created.CheckoutURL = intent.CheckoutURL
-		created.ProviderIntentID = intent.ProviderIntentID
-		created.Status = domain.PaymentStatusIntentCreated
-		_ = s.read.Upsert(ctx, created)
+	created, err := s.intents.UpdateProviderDetails(ctx, intent.IntentID, intent.ProviderIntentID, intent.CheckoutURL, domain.PaymentStatusIntentCreated)
+	if err != nil {
+		return nil, err
 	}
+	_ = s.read.Upsert(ctx, created)
 	res := &CreateIntentResult{
 		IntentID:         cmd.IntentID,
 		SagaID:           cmd.SagaID,
@@ -171,8 +165,9 @@ func (s *service) CreateIntent(ctx context.Context, cmd CreateIntentCommand) (*C
 }
 
 func (s *service) HandleWebhook(ctx context.Context, evt WebhookCommand) error {
-	if exists, _ := s.webhooks.Exists(ctx, evt.EventID); exists {
-		return nil
+	exists, err := s.webhooks.Exists(ctx, evt.EventID)
+	if err != nil {
+		return err
 	}
 	if evt.OrderID == "" {
 		return errors.New("missing order id in payment webhook")
@@ -183,16 +178,18 @@ func (s *service) HandleWebhook(ctx context.Context, evt WebhookCommand) error {
 	}
 	evt.IntentID = intent.IntentID
 	evt.OrderID = intent.OrderID
-	if _, err := s.webhooks.Create(ctx, domain.WebhookEvent{
-		EventID:   evt.EventID,
-		Provider:  evt.Provider,
-		OrderID:   evt.OrderID,
-		IntentID:  evt.IntentID,
-		Status:    evt.Status,
-		Payload:   evt.PayloadJSON,
-		CreatedAt: time.Now().UTC(),
-	}); err != nil {
-		return err
+	if !exists {
+		if _, err := s.webhooks.Create(ctx, domain.WebhookEvent{
+			EventID:   evt.EventID,
+			Provider:  evt.Provider,
+			OrderID:   evt.OrderID,
+			IntentID:  evt.IntentID,
+			Status:    evt.Status,
+			Payload:   evt.PayloadJSON,
+			CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			return err
+		}
 	}
 	intent.ProviderIntentID = evt.ProviderIntentID
 	intent.Status = evt.Status
@@ -200,22 +197,28 @@ func (s *service) HandleWebhook(ctx context.Context, evt WebhookCommand) error {
 	_ = s.read.Upsert(ctx, intent)
 	switch evt.Status {
 	case domain.PaymentStatusCaptured:
-		completed, _ := protojson.Marshal(&paymentflowv1.PaymentStatusEvent{
+		completed, err := protojson.Marshal(&paymentflowv1.PaymentStatusEvent{
 			SagaId:          evt.SagaID,
 			OrderId:         evt.OrderID,
 			PaymentIntentId: evt.IntentID,
 			Status:          "payment.order_payment_succeeded",
 			OccurredAt:      time.Now().UTC().Format(time.RFC3339Nano),
 		})
+		if err != nil {
+			return err
+		}
 		return s.broker.Publish(ctx, "payment.order_payment_succeeded", completed)
 	case domain.PaymentStatusFailed:
-		failed, _ := protojson.Marshal(&paymentflowv1.PaymentStatusEvent{
+		failed, err := protojson.Marshal(&paymentflowv1.PaymentStatusEvent{
 			SagaId:          evt.SagaID,
 			OrderId:         evt.OrderID,
 			PaymentIntentId: evt.IntentID,
 			Status:          "payment.order_payment_failed",
 			OccurredAt:      time.Now().UTC().Format(time.RFC3339Nano),
 		})
+		if err != nil {
+			return err
+		}
 		return s.broker.Publish(ctx, "payment.order_payment_failed", failed)
 	default:
 		return nil
@@ -481,12 +484,12 @@ func (s *service) ReleaseFunds(ctx context.Context, cmd ReleaseFundsCommand) (*R
 	}
 	now := time.Now().UTC()
 	release := domain.PaymentRelease{
-		ReleaseID:      uuid.Must(uuid.NewV7()).String(),
-		OrderID:        cmd.OrderID,
-		PaymentID:      cmd.PaymentID,
-		SellerUserID:   cmd.SellerUserID,
-		AmountCents:    cmd.AmountCents,
-		Currency:       strings.ToUpper(strings.TrimSpace(cmd.Currency)),
+		ReleaseID:    uuid.Must(uuid.NewV7()).String(),
+		OrderID:      cmd.OrderID,
+		PaymentID:    cmd.PaymentID,
+		SellerUserID: cmd.SellerUserID,
+		AmountCents:  cmd.AmountCents,
+		Currency:     strings.ToUpper(strings.TrimSpace(cmd.Currency)),
 		// A normally completed order releases the captured amount to the
 		// freelancer in full. Dispute settlement is the only path that uses a
 		// customer/freelancer split.
@@ -494,10 +497,10 @@ func (s *service) ReleaseFunds(ctx context.Context, cmd ReleaseFundsCommand) (*R
 		CustomerPercentage:    0,
 		FreelancerAmountCents: cmd.AmountCents,
 		CustomerAmountCents:   0,
-		IdempotencyKey: strings.TrimSpace(cmd.IdempotencyKey),
-		Status:         domain.PaymentReleaseStatusPending,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		IdempotencyKey:        strings.TrimSpace(cmd.IdempotencyKey),
+		Status:                domain.PaymentReleaseStatusPending,
+		CreatedAt:             now,
+		UpdatedAt:             now,
 	}
 	persisted, err := s.releases.Create(ctx, release)
 	if err != nil {

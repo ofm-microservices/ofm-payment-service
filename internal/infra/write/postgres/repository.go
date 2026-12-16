@@ -56,6 +56,11 @@ RETURNING payment_intent_id, order_id, provider, provider_intent_id, checkout_ur
 const updatePaymentIntentStatusQuery = `UPDATE payment_intents SET status = $2, updated_at = NOW() WHERE payment_intent_id = $1`
 
 const updatePaymentIntentCheckoutURLQuery = `UPDATE payment_intents SET checkout_url = $2, updated_at = NOW() WHERE payment_intent_id = $1`
+const updatePaymentIntentProviderDetailsQuery = `
+UPDATE payment_intents
+SET provider_intent_id = $2, checkout_url = $3, status = $4, updated_at = NOW()
+WHERE payment_intent_id = $1
+RETURNING payment_intent_id, order_id, provider, provider_intent_id, checkout_url, amount_cents, currency, status, created_at, updated_at`
 const createWebhookEventQuery = `
 INSERT INTO payment_webhook_events (event_id, provider, order_id, payment_intent_id, status, payload_json, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -210,6 +215,22 @@ func (r *repo) UpdateStatus(ctx context.Context, intentID, statusValue string) e
 		return r.translator.TranslateUpdatePaymentIntentError(err)
 	}
 	return nil
+}
+
+func (r *repo) UpdateProviderDetails(ctx context.Context, intentID, providerIntentID, checkoutURL, statusValue string) (*domain.PaymentIntent, error) {
+	var row model.PaymentIntentRow
+	if err := r.db.QueryRowContext(ctx, updatePaymentIntentProviderDetailsQuery, intentID, providerIntentID, checkoutURL, statusValue).Scan(
+		&row.IntentID, &row.OrderID, &row.Provider, &row.ProviderIntentID, &row.CheckoutURL,
+		&row.AmountCents, &row.Currency, &row.Status, &row.CreatedAt, &row.UpdatedAt,
+	); err != nil {
+		return nil, r.translator.TranslateUpdatePaymentIntentError(err)
+	}
+	return &domain.PaymentIntent{
+		IntentID: row.IntentID, OrderID: row.OrderID, Provider: row.Provider,
+		ProviderIntentID: row.ProviderIntentID, CheckoutURL: row.CheckoutURL,
+		AmountCents: row.AmountCents, Currency: row.Currency, Status: row.Status,
+		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+	}, nil
 }
 
 func (r *repo) UpdateCheckoutURL(ctx context.Context, intentID, checkoutURL string) error {
