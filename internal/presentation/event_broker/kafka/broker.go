@@ -103,7 +103,15 @@ func (b *broker) Subscribe(ctx context.Context, subject string, handler eb.Messa
 		}
 		payload, _, unwrapErr := commonevents.Unwrap(msg.Value)
 		if unwrapErr != nil {
-			return b.deadLetterMessage(ctx, subject, msg, attempts, unwrapErr)
+			if err := resilience.CommitAfterDeadLetter(ctx,
+				func(commitCtx context.Context) error {
+					return b.deadLetterMessage(commitCtx, subject, msg, attempts, unwrapErr)
+				},
+				func(commitCtx context.Context) error { return r.CommitMessages(commitCtx, msg) },
+			); err != nil {
+				return err
+			}
+			continue
 		}
 		transportkafka.Consumed(subject, msg.Partition, msg.Offset, attempts, payload)
 		if strings.HasPrefix(subject, "migration.recovery.commands.") {
@@ -124,7 +132,15 @@ func (b *broker) Subscribe(ctx context.Context, subject string, handler eb.Messa
 				}
 				continue
 			}
-			return b.deadLetterMessage(ctx, subject, msg, attempts, err)
+			if err := resilience.CommitAfterDeadLetter(ctx,
+				func(commitCtx context.Context) error {
+					return b.deadLetterMessage(commitCtx, subject, msg, attempts, err)
+				},
+				func(commitCtx context.Context) error { return r.CommitMessages(commitCtx, msg) },
+			); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := r.CommitMessages(ctx, msg); err != nil {
 			return err

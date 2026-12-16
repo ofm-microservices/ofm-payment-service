@@ -11,7 +11,6 @@ type Config struct {
 	DB      DBConfig
 	Redis   RedisConfig
 	Kafka   KafkaConfig
-	HTTP    HTTPConfig
 	GRPC    GRPCConfig
 	Metrics MetricsConfig
 	Tracing TracingConfig
