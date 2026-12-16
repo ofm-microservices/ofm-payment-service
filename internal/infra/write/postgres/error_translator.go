@@ -1,6 +1,12 @@
 package postgres
 
-import "fmt"
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"payment-service/internal/domain"
+)
 
 type dbErrorTranslator struct{}
 
@@ -14,6 +20,9 @@ func (t *dbErrorTranslator) TranslateFindPaymentIntentError(err error) error {
 	return fmt.Errorf("find payment intent: %w", err)
 }
 func (t *dbErrorTranslator) TranslateUpdatePaymentIntentError(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.ErrIntentNotFound
+	}
 	return fmt.Errorf("update payment intent: %w", err)
 }
 func (t *dbErrorTranslator) TranslateCreatePaymentReleaseError(err error) error {
